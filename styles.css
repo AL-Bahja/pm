@@ -1085,6 +1085,32 @@ th, td { text-align: start; padding: 10px 8px; border-bottom: 1px solid var(--li
   .stack-table tr.empty-row td::before { display: none; }
   .save-toast { bottom: calc(16px + env(safe-area-inset-bottom)); width: max-content; max-width: calc(100% - 24px); text-align: center; }
 }
+.proj-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.proj-name-text { min-width: 0; }
+.project-crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.crumb-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--teal-dark);
+  font-weight: 600;
+  font-size: 13px;
+}
+.crumb-link:hover { text-decoration: underline; }
+.crumb-sep { color: var(--muted); }
 .task-name-cell { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; justify-content: flex-start; }
 .task-title { display: inline; min-width: 0; }
 .twist {

@@ -20,7 +20,11 @@ const I18N = {
     confirmLogout: "هل تريد تسجيل الخروج؟",
     confirmDelete: "هل تريد الحذف؟ لا يمكن التراجع عن ذلك.",
     confirmDeleteTask: "ستُنقل المهمة إلى سلة المهملات. يمكن استعادتها لاحقاً.",
-    confirmDeleteProject: "سيُنقل المشروع إلى سلة المهملات. يمكن استعادته لاحقاً.",
+    confirmDeleteProject: "سيُنقل المشروع والمشاريع المتفرعة منه إلى سلة المهملات. يمكن استعادتها لاحقاً.",
+    addSubproject: "مشروع متفرع",
+    parentProject: "المشروع الرئيسي",
+    expandProjects: "إظهار المشاريع المتفرعة",
+    collapseProjects: "إخفاء المشاريع المتفرعة",
     confirmPurge: "حذف نهائي لا يمكن التراجع عنه. هل تريد المتابعة؟",
     trash: "سلة المهملات",
     trashEmpty: "سلة المهملات فارغة.",
@@ -280,7 +284,11 @@ const I18N = {
     confirmLogout: "Sign out?",
     confirmDelete: "Delete this item? This cannot be undone.",
     confirmDeleteTask: "This task will move to the trash. You can restore it later.",
-    confirmDeleteProject: "This project will move to the trash. You can restore it later.",
+    confirmDeleteProject: "This project and its subprojects will move to the trash. You can restore them later.",
+    addSubproject: "Subproject",
+    parentProject: "Main project",
+    expandProjects: "Show subprojects",
+    collapseProjects: "Hide subprojects",
     confirmPurge: "Permanently delete? This cannot be undone.",
     trash: "Trash",
     trashEmpty: "Trash is empty.",
@@ -1392,6 +1400,7 @@ function migrate(data) {
     if (!p.docFiles) p.docFiles = Array.isArray(p.files) ? p.files : [];
     if (!Array.isArray(p.costFiles)) p.costFiles = [];
     if (!p.location) p.location = (p.info && p.info.location) || "";
+    if (p.parentId == null) p.parentId = "";
     (p.tasks || []).forEach(function collectCosts(task) {
       if (task.costFiles && task.costFiles.length) {
         p.costFiles = p.costFiles.concat(task.costFiles);
@@ -1567,6 +1576,7 @@ const state = {
   printOrient: localStorage.getItem(KEY + "-print-orient") || "portrait",
   modal: null,
   expanded: {},
+  expandedProjects: {},
   projectTab: "info",
   theme: localStorage.getItem(KEY + "-theme") || "teal",
   ganttRowLines: localStorage.getItem(KEY + "-ganttRowLines") !== "off" && localStorage.getItem(KEY + "-gantt-rows") !== "off",
@@ -1628,6 +1638,86 @@ function visibleProjects() {
   return list.filter((p) => p.device === u.deviceScope);
 }
 
+function projectParentId(p) {
+  return p && p.parentId ? String(p.parentId) : "";
+}
+
+function findProject(id) {
+  if (!id) return null;
+  return (state.data.projects || []).find((p) => String(p.id) === String(id)) || null;
+}
+
+function childProjectsOf(parentId, list) {
+  const pid = parentId ? String(parentId) : "";
+  return (list || visibleProjects()).filter((p) => projectParentId(p) === pid);
+}
+
+function descendantProjectIds(id, list) {
+  const out = [];
+  const walk = (pid) => {
+    childProjectsOf(pid, list).forEach((c) => {
+      out.push(c.id);
+      walk(c.id);
+    });
+  };
+  walk(id);
+  return out;
+}
+
+function projectAncestors(project) {
+  const chain = [];
+  const seen = new Set();
+  let cur = project;
+  while (cur && projectParentId(cur) && !seen.has(String(cur.id))) {
+    seen.add(String(cur.id));
+    const parent = findProject(cur.parentId);
+    if (!parent) break;
+    chain.unshift(parent);
+    cur = parent;
+  }
+  return chain;
+}
+
+function projectPathName(project) {
+  return projectAncestors(project).concat(project).map((p) => p.name).join(" / ");
+}
+
+function isProjectExpanded(id) {
+  return state.expandedProjects[id] !== false;
+}
+
+function toggleProjectExpanded(id) {
+  state.expandedProjects[id] = !isProjectExpanded(id);
+  render();
+}
+
+function visibleProjectRows() {
+  const list = visibleProjects();
+  const ids = new Set(list.map((p) => String(p.id)));
+  const rows = [];
+  const placed = new Set();
+  const walk = (parentId, depth) => {
+    const kids = childProjectsOf(parentId, list);
+    kids.forEach((p, index) => {
+      if (placed.has(String(p.id))) return;
+      placed.add(String(p.id));
+      const childCount = childProjectsOf(p.id, list).length;
+      rows.push({ project: p, depth, childCount, last: index === kids.length - 1 });
+      if (childCount && isProjectExpanded(p.id)) walk(p.id, depth + 1);
+    });
+  };
+  walk("", 0);
+  list.forEach((p) => {
+    if (placed.has(String(p.id))) return;
+    if (projectParentId(p) && ids.has(projectParentId(p))) return;
+    placed.add(String(p.id));
+    const childCount = childProjectsOf(p.id, list).length;
+    rows.push({ project: p, depth: 0, childCount, last: true });
+    if (childCount && isProjectExpanded(p.id)) walk(p.id, 1);
+  });
+  return rows;
+}
+
 function canSeeDevice(deviceId) {
   const u = currentUser();
   if (!u || !u.deviceScope || u.deviceScope === "all") return true;
@@ -1647,10 +1737,17 @@ function snapshot(obj) {
 
 function moveProjectToTrash(project) {
   const t = trashStore();
-  const copy = snapshot(project);
-  copy.deletedAt = new Date().toISOString();
-  t.projects.unshift(copy);
-  state.data.projects = (state.data.projects || []).filter((p) => p.id !== project.id);
+  const all = state.data.projects || [];
+  const ids = [project.id].concat(descendantProjectIds(project.id, all));
+  ids.slice().reverse().forEach((id) => {
+    const item = all.find((p) => p.id === id);
+    if (!item) return;
+    const copy = snapshot(item);
+    copy.deletedAt = new Date().toISOString();
+    t.projects.unshift(copy);
+  });
+  const drop = new Set(ids.map(String));
+  state.data.projects = all.filter((p) => !drop.has(String(p.id)));
 }
 
 function moveTaskToTrash(project, taskItem, parent) {
@@ -2198,11 +2295,18 @@ function projectsView() {
     </div>
   </div>`);
   const tbody = box.querySelector("tbody");
-  const list = visibleProjects();
-  list.forEach((p) => {
+  const rows = visibleProjectRows();
+  rows.forEach(({ project: p, depth, childCount }) => {
     const s = projectStats(p);
-    const trRow = el(`<tr>
-      <td data-label="${esc(tr("projectName"))}">${esc(p.name)}</td>
+    const expanded = isProjectExpanded(p.id);
+    const twist = childCount
+      ? `<button class="twist ${expanded ? "open" : ""}" type="button" data-ptwist title="${esc(expanded ? tr("collapseProjects") : tr("expandProjects"))}">${expanded ? "▾" : "▸"}</button>`
+      : `<span class="twist-spacer"></span>`;
+    const count = childCount && !expanded ? `<span class="sub-count">${childCount}</span>` : "";
+    const trRow = el(`<tr class="${depth ? "child-row" : "parent-row"}">
+      <td data-label="${esc(tr("projectName"))}">
+        <div class="proj-name" style="padding-inline-start:${depth * 22}px">${twist}<span class="proj-name-text" title="${esc(p.name)}">${esc(p.name)}</span>${count}</div>
+      </td>
       <td data-label="${esc(tr("hospital"))}">${esc(p.hospital)}</td>
       <td data-label="${esc(tr("location"))}">${esc(p.location || "")}</td>
       <td data-label="${esc(tr("progress"))}">
@@ -2217,19 +2321,28 @@ function projectsView() {
       <td data-label="${esc(tr("actualDays"))}">${s.actualDays} ${tr("days")}</td>
       <td class="row actions">
         <button class="btn small secondary" data-open>${tr("open")}</button>
-        ${isPm() ? `<button class="btn small" data-copy>${tr("copyProject")}</button>` : ""}
+        ${isPm() ? `<button class="btn small" data-subp>${tr("addSubproject")}</button>
+        <button class="btn small" data-copy>${tr("copyProject")}</button>` : ""}
       </td>
     </tr>`);
+    const twistBtn = trRow.querySelector("[data-ptwist]");
+    if (twistBtn) twistBtn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleProjectExpanded(p.id);
+    };
     trRow.querySelector("[data-open]").onclick = () => {
       state.view = "project";
       state.projectId = p.id;
       render();
     };
+    const subBtn = trRow.querySelector("[data-subp]");
+    if (subBtn) subBtn.onclick = () => openProjectForm(null, p);
     const copyBtn = trRow.querySelector("[data-copy]");
     if (copyBtn) copyBtn.onclick = () => copyProject(p);
     tbody.append(trRow);
   });
-  if (!list.length) {
+  if (!rows.length) {
     tbody.append(el(`<tr class="empty-row"><td colspan="9" class="muted">${tr("noProjects")}</td></tr>`));
   }
   const add = box.querySelector("[data-add]");
@@ -2247,6 +2360,7 @@ function projectsView() {
 function copyProject(project) {
   const copy = {
     id: uid(),
+    parentId: projectParentId(project),
     name: `${project.name} (${tr("copied")})`,
     hospital: project.hospital,
     location: project.location || "",
@@ -2285,14 +2399,19 @@ function projectView() {
     .filter((x) => extraLabel(x))
     .map((x) => `<tr><th>${esc(extraLabel(x))}</th><td>${esc(x.value || "—")}</td></tr>`)
     .join("");
+  const crumbs = projectAncestors(project)
+    .map((p) => `<button type="button" class="crumb-link" data-openp="${esc(p.id)}">${esc(p.name)}</button>`)
+    .join(`<span class="crumb-sep">›</span>`);
   const box = el(`<div>
     <div class="project-head">
       <div>
+        ${crumbs ? `<div class="project-crumbs">${crumbs}<span class="crumb-sep">›</span><span>${esc(project.name)}</span></div>` : ""}
         <h2>${esc(project.name)}</h2>
       </div>
       <div class="row no-print">
         <button class="btn secondary" data-rep>${tr("projectReport")}</button>
-        ${isPm() ? `<button class="btn secondary" data-base>${tr("setBaseline")}</button>
+        ${isPm() ? `<button class="btn" data-subp>${tr("addSubproject")}</button>
+        <button class="btn secondary" data-base>${tr("setBaseline")}</button>
         <button class="btn danger" data-reset-dates>${tr("resetDates")}</button>
         <button class="btn secondary hide-mobile" data-copy>${tr("copyProject")}</button>
         <button class="btn danger" data-delp>${tr("delete")}</button>` : ""}
@@ -2387,6 +2506,15 @@ function projectView() {
     mountFileBox(box.querySelector("[data-docs]"), project.docFiles, () => save(state.data));
     mountFileBox(box.querySelector("[data-costs]"), project.costFiles, () => save(state.data));
   }
+  box.querySelectorAll("[data-openp]").forEach((btn) => {
+    btn.onclick = () => {
+      state.view = "project";
+      state.projectId = btn.getAttribute("data-openp");
+      render();
+    };
+  });
+  const subp = box.querySelector("[data-subp]");
+  if (subp) subp.onclick = () => openProjectForm(null, project);
   const copy = box.querySelector("[data-copy]");
   if (copy) copy.onclick = () => copyProject(project);
   const base = box.querySelector("[data-base]");
@@ -3126,16 +3254,18 @@ function bindExtraDeletes(modal) {
   });
 }
 
-function openProjectForm(project) {
+function openProjectForm(project, parent) {
   const u = currentUser();
   const canEdit = isPm();
   const locked = canEdit && u.deviceScope && u.deviceScope !== "all";
+  const parentProject = parent || (project && findProject(project.parentId)) || null;
   const p = project || {
     name: "",
-    hospital: "",
-    location: "",
-    device: locked ? u.deviceScope : ((state.data.devices || [])[0] || {}).id || "",
-    extra: []
+    hospital: parentProject ? parentProject.hospital || "" : "",
+    location: parentProject ? parentProject.location || "" : "",
+    device: locked ? u.deviceScope : (parentProject && parentProject.device) || ((state.data.devices || [])[0] || {}).id || "",
+    extra: [],
+    parentId: parentProject ? parentProject.id : ""
   };
   const ro = canEdit ? "" : "disabled";
   const deviceCell = locked
@@ -3150,7 +3280,8 @@ function openProjectForm(project) {
       </div>`
     : "";
   showForm(`
-    <h3>${tr("projectInfo")}</h3>
+    <h3>${project ? tr("projectInfo") : parentProject ? tr("addSubproject") : tr("addProject")}</h3>
+    ${!project && parentProject ? `<p class="hint">${tr("parentProject")}: <b>${esc(parentProject.name)}</b></p>` : ""}
     <table class="info-table">
       <tbody data-info-body>
         <tr><th>${tr("projectName")}</th><td><input name="name" value="${esc(p.name)}" required ${ro}></td></tr>
@@ -3165,9 +3296,21 @@ function openProjectForm(project) {
     if (!canEdit) return;
     if (project) applyProjectInfo(project, fd, extraIdsFromForm(modal.querySelector("form") || modal));
     else {
-      const created = { id: uid(), files: [], docFiles: [], costFiles: [], tasks: [], extra: [] };
+      const created = {
+        id: uid(),
+        parentId: parentProject ? parentProject.id : "",
+        files: [],
+        docFiles: [],
+        costFiles: [],
+        tasks: [],
+        extra: []
+      };
       applyProjectInfo(created, fd, extraIdsFromForm(modal.querySelector("form") || modal));
       state.data.projects.push(created);
+      if (parentProject) state.expandedProjects[parentProject.id] = true;
+      state.view = "project";
+      state.projectId = created.id;
+      state.projectTab = "info";
     }
     return save(state.data, true);
   });
@@ -4032,7 +4175,7 @@ function reportsView() {
   const selected = state.reportProjectId || "all";
   const projects = visibleProjects();
   const options = [`<option value="all">${tr("allProjects")}</option>`]
-    .concat(projects.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`))
+    .concat(projects.map((p) => `<option value="${p.id}">${esc(projectPathName(p))}</option>`))
     .join("");
   const list =
     selected === "all"
